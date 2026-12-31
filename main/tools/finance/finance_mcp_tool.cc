@@ -3,6 +3,8 @@
 #include <esp_log.h>
 #include <cJSON.h>
 
+#include <string>
+
 #include "finance_service.h"
 
 #define TAG "FinanceMcpTool"
@@ -45,6 +47,71 @@ constexpr const char* kPeriodHelp =
     "billing cycle), `last_month` (previous billing cycle), explicit billing cycle `YYYY-MM` "
     "(e.g. `2026-11`), or explicit day `YYYY-MM-DD`.";
 
+constexpr const char* kSpeechNote =
+    "Read monetary strings verbatim with all units (e.g. '40 triệu 791 nghìn 48 đồng', '1 triệu "
+    "không trăm lẻ 9 nghìn'); never round or rewrite as raw digit strings.";
+
+// Formats an exact VND integer into explicit Vietnamese place-value groups (`tỷ`, `triệu`,
+// `nghìn`, `đồng`) so the voice LLM and TTS read every group without skipping units or digits:
+//   - 40,791,048 -> "40 triệu 791 nghìn 48 đồng"
+//   - 1,009,000  -> "1 triệu không trăm lẻ 9 nghìn"
+//   - 1,050,000  -> "1 triệu không trăm 50 nghìn"
+//   - 85,000     -> "85 nghìn"
+std::string FormatVndForSpeech(long long amount) {
+    if (amount == 0) {
+        return "0 đồng";
+    }
+    bool negative = amount < 0;
+    long long abs_val = negative ? -amount : amount;
+
+    long long billions = abs_val / 1000000000LL;
+    long long millions = (abs_val / 1000000LL) % 1000LL;
+    long long thousands = (abs_val / 1000LL) % 1000LL;
+    long long dong = abs_val % 1000LL;
+
+    std::string out = negative ? "âm " : "";
+    bool has_higher = false;
+
+    auto append_middle_group = [&](long long group, const char* unit) {
+        if (group <= 0) {
+            return;
+        }
+        if (has_higher) {
+            if (group < 10) {
+                out += " không trăm lẻ " + std::to_string(group) + " " + unit;
+            } else if (group < 100) {
+                out += " không trăm " + std::to_string(group) + " " + unit;
+            } else {
+                out += " " + std::to_string(group) + " " + unit;
+            }
+        } else {
+            out += std::to_string(group) + " " + unit;
+            has_higher = true;
+        }
+    };
+
+    if (billions > 0) {
+        out += std::to_string(billions) + " tỷ";
+        has_higher = true;
+    }
+    append_middle_group(millions, "triệu");
+    append_middle_group(thousands, "nghìn");
+
+    if (dong > 0) {
+        if (has_higher) {
+            out += (dong < 10 ? " lẻ " : " ") + std::to_string(dong) + " đồng";
+        } else {
+            out += std::to_string(dong) + " đồng";
+        }
+    }
+
+    return out;
+}
+
+void AddSpokenVndField(cJSON* obj, const char* key, long long amount) {
+    cJSON_AddStringToObject(obj, key, FormatVndForSpeech(amount).c_str());
+}
+
 void PopulateMutationJson(cJSON* root, const FinanceMutationResult& result) {
     cJSON_AddStringToObject(root, "id", result.id.c_str());
     if (result.row > 0) {
@@ -57,7 +124,7 @@ void PopulateMutationJson(cJSON* root, const FinanceMutationResult& result) {
         cJSON_AddStringToObject(root, "period", result.period.c_str());
     }
     cJSON_AddStringToObject(root, "transaction_type", result.transaction_type.c_str());
-    cJSON_AddNumberToObject(root, "amount", static_cast<double>(result.amount));
+    AddSpokenVndField(root, "amount", result.amount);
     cJSON_AddStringToObject(root, "category", result.category.c_str());
     cJSON_AddStringToObject(root, "subcategory", result.subcategory.c_str());
     if (!result.description.empty()) {
@@ -145,7 +212,9 @@ void FinanceMcpTool::Initialize() {
         std::string(
             "Search or list individual recorded transactions (most recent first), with total count "
             "and sum of matching rows. Use to review spending/income items or look up an `id` "
-            "before update/delete. Summarize concisely in speech.\n"
+            "before update/delete. Monetary fields are pre-formatted in Vietnamese units (e.g. "
+            "'40 triệu 791 nghìn 48 đồng', '1 triệu không trăm lẻ 9 nghìn') — read every group "
+            "verbatim without rounding or converting back to raw digits.\n"
             "Args:\n"
             "  `period`: ") +
             kPeriodHelp +
@@ -188,7 +257,10 @@ void FinanceMcpTool::Initialize() {
         "self.finance.get_monthly_spending",
         std::string(
             "Get financial KPIs (income, expenses, net cash flow, all-time totals/averages) and "
-            "category/subcategory breakdown for a 25th->24th billing cycle from the sheet.\n"
+            "category/subcategory breakdown for a 25th->24th billing cycle from the sheet. "
+            "Monetary values are pre-formatted into exact Vietnamese unit groups (e.g. '40 triệu "
+            "791 nghìn 48 đồng', '1 triệu không trăm lẻ 9 nghìn') — speak every unit group "
+            "verbatim without rounding, dropping digits, or rewriting as raw 7+ digit numbers.\n"
             "- Current cycle ('thang nay tieu/thu/du bao nhieu'): default `period='month'`.\n"
             "- Previous cycle or comparison ('thang truoc tieu bao nhieu / so voi thang truoc'): "
             "pass `period='last_month'` (or compare `amount` vs `prev_amount` in `categories`).\n"
@@ -284,9 +356,10 @@ ToolResult FinanceMcpTool::HandleListTransactions(const PropertyList& properties
     if (root == nullptr) {
         return std::unexpected("Failed to allocate JSON result");
     }
+    cJSON_AddStringToObject(root, "speech_note", kSpeechNote);
     cJSON_AddStringToObject(root, "period", list.period.empty() ? "all" : list.period.c_str());
     cJSON_AddNumberToObject(root, "total_matching", list.total_matching);
-    cJSON_AddNumberToObject(root, "sum_amount", static_cast<double>(list.sum_amount));
+    AddSpokenVndField(root, "sum_amount", list.sum_amount);
     cJSON_AddNumberToObject(root, "count", static_cast<double>(list.transactions.size()));
 
     cJSON* transactions = cJSON_CreateArray();
@@ -298,8 +371,9 @@ ToolResult FinanceMcpTool::HandleListTransactions(const PropertyList& properties
 
     for (const auto& transaction : list.transactions) {
         cJSON* item = cJSON_CreateObject();
-        if (item == nullptr)
+        if (item == nullptr) {
             continue;
+        }
         cJSON_AddStringToObject(item, "id", transaction.id.c_str());
         cJSON_AddStringToObject(item, "date", transaction.date.c_str());
         if (!transaction.period.empty()) {
@@ -307,7 +381,7 @@ ToolResult FinanceMcpTool::HandleListTransactions(const PropertyList& properties
         }
         cJSON_AddStringToObject(item, "transaction_type", transaction.transaction_type.c_str());
         cJSON_AddStringToObject(item, "description", transaction.description.c_str());
-        cJSON_AddNumberToObject(item, "amount", static_cast<double>(transaction.amount));
+        AddSpokenVndField(item, "amount", transaction.amount);
         cJSON_AddStringToObject(item, "category", transaction.category.c_str());
         cJSON_AddStringToObject(item, "subcategory", transaction.subcategory.c_str());
         if (!transaction.noted.empty()) {
@@ -351,6 +425,7 @@ ToolResult FinanceMcpTool::HandleGetMonthlySpending(const PropertyList& properti
     if (root == nullptr) {
         return std::unexpected("Failed to allocate JSON result");
     }
+    cJSON_AddStringToObject(root, "speech_note", kSpeechNote);
     cJSON_AddStringToObject(root, "period", spending.period.c_str());
     if (!spending.current_period.empty()) {
         cJSON_AddStringToObject(root, "current_period", spending.current_period.c_str());
@@ -361,15 +436,14 @@ ToolResult FinanceMcpTool::HandleGetMonthlySpending(const PropertyList& properti
     if (spending.distinct_periods > 0) {
         cJSON_AddNumberToObject(root, "distinct_periods", spending.distinct_periods);
     }
-    cJSON_AddNumberToObject(root, "income", static_cast<double>(spending.income));
-    cJSON_AddNumberToObject(root, "expenses", static_cast<double>(spending.expenses));
-    cJSON_AddNumberToObject(root, "spent", static_cast<double>(spending.expenses));
-    cJSON_AddNumberToObject(root, "net_cash_flow", static_cast<double>(spending.net_cash_flow));
-    cJSON_AddNumberToObject(root, "remaining", static_cast<double>(spending.net_cash_flow));
-    cJSON_AddNumberToObject(root, "total_income", static_cast<double>(spending.total_income));
-    cJSON_AddNumberToObject(root, "total_expenses", static_cast<double>(spending.total_expenses));
-    cJSON_AddNumberToObject(root, "total_net_cash_flow",
-                            static_cast<double>(spending.total_net_cash_flow));
+    AddSpokenVndField(root, "income", spending.income);
+    AddSpokenVndField(root, "expenses", spending.expenses);
+    AddSpokenVndField(root, "spent", spending.expenses);
+    AddSpokenVndField(root, "net_cash_flow", spending.net_cash_flow);
+    AddSpokenVndField(root, "remaining", spending.net_cash_flow);
+    AddSpokenVndField(root, "total_income", spending.total_income);
+    AddSpokenVndField(root, "total_expenses", spending.total_expenses);
+    AddSpokenVndField(root, "total_net_cash_flow", spending.total_net_cash_flow);
 
     if (!spending.category.empty() || !spending.subcategory.empty()) {
         cJSON_AddStringToObject(root, "category", spending.category.c_str());
@@ -377,28 +451,25 @@ ToolResult FinanceMcpTool::HandleGetMonthlySpending(const PropertyList& properti
         cJSON_AddBoolToObject(root, "category_found", spending.category_found);
         cJSON_AddStringToObject(root, "matched_category", spending.matched_category.c_str());
         cJSON_AddStringToObject(root, "matched_subcategory", spending.matched_subcategory.c_str());
-        cJSON_AddNumberToObject(root, "category_amount",
-                                static_cast<double>(spending.category_amount));
-        cJSON_AddNumberToObject(root, "category_prev_amount",
-                                static_cast<double>(spending.category_prev_amount));
-        cJSON_AddNumberToObject(root, "category_total",
-                                static_cast<double>(spending.category_total));
-        cJSON_AddNumberToObject(root, "category_avg", static_cast<double>(spending.category_avg));
+        AddSpokenVndField(root, "category_amount", spending.category_amount);
+        AddSpokenVndField(root, "category_prev_amount", spending.category_prev_amount);
+        AddSpokenVndField(root, "category_total", spending.category_total);
+        AddSpokenVndField(root, "category_avg", spending.category_avg);
 
         cJSON* subcategories = cJSON_CreateArray();
         if (subcategories != nullptr) {
             cJSON_AddItemToObject(root, "subcategories", subcategories);
             for (const auto& item : spending.subcategories) {
                 cJSON* sub_obj = cJSON_CreateObject();
-                if (sub_obj == nullptr)
+                if (sub_obj == nullptr) {
                     continue;
+                }
                 cJSON_AddStringToObject(sub_obj, "category", item.category.c_str());
                 cJSON_AddStringToObject(sub_obj, "subcategory", item.subcategory.c_str());
-                cJSON_AddNumberToObject(sub_obj, "amount", static_cast<double>(item.amount));
-                cJSON_AddNumberToObject(sub_obj, "prev_amount",
-                                        static_cast<double>(item.prev_amount));
-                cJSON_AddNumberToObject(sub_obj, "total", static_cast<double>(item.total));
-                cJSON_AddNumberToObject(sub_obj, "avg", static_cast<double>(item.avg));
+                AddSpokenVndField(sub_obj, "amount", item.amount);
+                AddSpokenVndField(sub_obj, "prev_amount", item.prev_amount);
+                AddSpokenVndField(sub_obj, "total", item.total);
+                AddSpokenVndField(sub_obj, "avg", item.avg);
                 cJSON_AddItemToArray(subcategories, sub_obj);
             }
         }
@@ -409,13 +480,14 @@ ToolResult FinanceMcpTool::HandleGetMonthlySpending(const PropertyList& properti
         cJSON_AddItemToObject(root, "categories", categories);
         for (const auto& item : spending.categories) {
             cJSON* cat_obj = cJSON_CreateObject();
-            if (cat_obj == nullptr)
+            if (cat_obj == nullptr) {
                 continue;
+            }
             cJSON_AddStringToObject(cat_obj, "category", item.category.c_str());
-            cJSON_AddNumberToObject(cat_obj, "amount", static_cast<double>(item.amount));
-            cJSON_AddNumberToObject(cat_obj, "prev_amount", static_cast<double>(item.prev_amount));
-            cJSON_AddNumberToObject(cat_obj, "total", static_cast<double>(item.total));
-            cJSON_AddNumberToObject(cat_obj, "avg", static_cast<double>(item.avg));
+            AddSpokenVndField(cat_obj, "amount", item.amount);
+            AddSpokenVndField(cat_obj, "prev_amount", item.prev_amount);
+            AddSpokenVndField(cat_obj, "total", item.total);
+            AddSpokenVndField(cat_obj, "avg", item.avg);
             cJSON_AddItemToArray(categories, cat_obj);
         }
     }
