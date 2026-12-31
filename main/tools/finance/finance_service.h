@@ -4,91 +4,140 @@
 #include <string>
 #include <vector>
 
-
-// One recorded transaction, as returned by FinanceService::ListTransactions.
+// One recorded transaction from the Transaction Journal (cols G-R, rows 5+).
 struct FinanceTransaction {
-    std::string id;
-    std::string date;  // "YYYY-MM-DDTHH:MM:SS"
-    long long amount = 0;  // VND; positive income, negative expense (like a bank statement)
-    std::string category;
-    std::string description;
+    std::string id;                // Unique handle ("<id>", "<id>#<row>", or "#<row>")
+    int row = 0;                   // 1-based Google Sheet row
+    std::string date;              // "YYYY-MM-DD" (col H)
+    std::string period;            // "YYYY-MM" billing cycle from Month column (col O)
+    std::string transaction_type;  // "Expenses", "Income", or "Transfers" (col I)
+    std::string description;       // Col J
+    long long amount = 0;          // VND, always positive (col K)
+    std::string category;          // Col L
+    std::string subcategory;       // Col M
+    std::string noted;             // Col N
+};
+
+struct FinanceListFilter {
+    std::string period;            // "", "today", "yesterday", "day_before_yesterday", "week",
+                                   // "month"/"current", "last_month"/"previous", "YYYY-MM",
+                                   // or "YYYY-MM-DD"
+    std::string category;          // Optional main category filter
+    std::string subcategory;       // Optional subcategory filter
+    std::string transaction_type;  // Optional "Expenses", "Income", or "Transfers"
+    std::string query;             // Optional case-insensitive keyword search
+    int limit = 10;
 };
 
 struct FinanceTransactionList {
-    std::string period;  // empty if the list wasn't filtered to a period
+    std::string period;        // Resolved period label, or empty if unfiltered
+    int total_matching = 0;    // Total matching rows before `limit`
+    long long sum_amount = 0;  // Sum of `amount` across all matching rows (VND)
     std::vector<FinanceTransaction> transactions;
 };
 
-struct FinanceAddResult {
+struct FinanceMutationResult {
     std::string id;
-    // As normalized by the Apps Script (see ALLOWED_CATEGORIES in apps_script.gs) -- may differ
-    // from the category that was requested if that one wasn't recognized. The sign of `amount`
-    // may also have been corrected to match whether the category is an income or expense one.
+    int row = 0;
+    std::string date;
+    std::string period;
+    // Normalized by Apps Script against live CATEGORY Report (col A) and CATEGORY GUIDE (cols T-U).
+    std::string transaction_type;
     std::string category;
-    int amount = 0;
+    std::string subcategory;
+    std::string description;
+    std::string noted;
+    long long amount = 0;  // VND, always positive
 };
 
-
+// Category row from CATEGORY Report (cols A-E, rows 5+):
+// A = Category, B = TOTAL, C = AVG, D = Previous period, E = Current period.
 struct FinanceCategoryMonthly {
     std::string category;
-    long long amount = 0;  // VND, from column H (CurrentMonthly)
+    long long amount = 0;       // VND, requested billing period (col E for current, col D for prev)
+    long long prev_amount = 0;  // VND, previous billing period (col D)
+    long long total = 0;        // VND, all-time total (col B)
+    long long avg = 0;          // VND, average per billing period (col C)
 };
 
-// Current month's financial metrics and category spending directly from columns F and H.
-// H2 = income, H3 = remaining (saving), spent = H2 - H3.
-struct FinanceMonthlySpending {
-    long long income = 0;     // VND, H2
-    long long remaining = 0;  // VND, H3
-    long long spent = 0;      // VND, H2 - H3
+// Subcategory row from CATEGORY GUIDE (cols T-Z, rows 5+):
+// T = Category, U = Subcategory, V = Vietnamese Description, W = TOTAL,
+// X = Current period, Y = Previous period, Z = AVG.
+struct FinanceSubcategoryMonthly {
     std::string category;
-    bool category_found = false;
-    long long category_amount = 0;  // VND, for requested category from H4 onwards
-    std::vector<FinanceCategoryMonthly> categories;
+    std::string subcategory;
+    long long amount = 0;       // VND, requested billing period (col X for current)
+    long long prev_amount = 0;  // VND, previous billing period (col Y or computed)
+    long long total = 0;        // VND, all-time total (col W)
+    long long avg = 0;          // VND, average per billing period (col Z)
 };
 
+// Financial KPIs and category breakdown from the Transactions sheet:
+// J2 = current period, P2 = distinct period count,
+// K3 = current income, L3 = current expenses, J3 = current net cash flow,
+// Q3 = all-time income, R3 = all-time expenses, P3/I3 = all-time net cash flow,
+// A5:E = CATEGORY Report, T5:Z = CATEGORY GUIDE.
+struct FinanceMonthlySpending {
+    std::string period;                 // Target period reported
+    std::string current_period;         // J2 (e.g. "2026-12")
+    std::string previous_period;        // D4 (e.g. "2026-11")
+    int distinct_periods = 0;           // P2
+    long long income = 0;               // VND, target period (K3 when current)
+    long long expenses = 0;             // VND, target period (L3 when current)
+    long long net_cash_flow = 0;        // VND, target period (J3 when current)
+    long long total_income = 0;         // VND, all-time (Q3)
+    long long total_expenses = 0;       // VND, all-time (R3)
+    long long total_net_cash_flow = 0;  // VND, all-time (P3 / I3)
+    std::string category;
+    std::string subcategory;
+    bool category_found = false;
+    std::string matched_category;
+    std::string matched_subcategory;
+    long long category_amount = 0;       // VND, target period for matched category/subcategory
+    long long category_prev_amount = 0;  // VND, previous period for matched category/subcategory
+    long long category_total = 0;        // VND, all-time total for matched category/subcategory
+    long long category_avg = 0;          // VND, per-period avg for matched category/subcategory
+    std::vector<FinanceCategoryMonthly> categories;
+    std::vector<FinanceSubcategoryMonthly> subcategories;
+};
 
-
-
-// Talks to a Google Apps Script Web App backed by a Google Sheet that acts as the transaction
-// ledger. Deploy apps_script.gs (in this directory) as a Web App and fill in
-// tools/service_config.h (copy it from service_config.example.h) before using any method
-// below.
+// Talks to a Google Apps Script Web App backed by the "Transactions" Google Sheet tab.
+// Deploy apps_script.gs (in this directory) as a Web App and fill in tools/service_config.h
+// (copy from service_config.example.h) before using any method below.
 class FinanceService {
 public:
-    // Appends one transaction. `date` is "today" (default when empty), "yesterday",
-    // "day_before_yesterday", or an explicit "YYYY-MM-DD"; "today" uses the device's current
-    // time of day, other values use noon on that date since the real time isn't known. Returns
-    // true and fills out_result on success; false and out_error otherwise.
-    static bool AddTransaction(int amount, const std::string& category,
-                                const std::string& description, const std::string& date,
-                                FinanceAddResult& out_result, std::string& out_error);
+    // Appends one transaction into the next empty row of the Transaction Journal (cols G-N).
+    // `amount` is stored as a positive VND value; `transaction_type` is "Expenses", "Income",
+    // "Transfers", or "" (auto-inferred from category/subcategory). `date` is "today" (default
+    // when empty), "yesterday", "day_before_yesterday", or "YYYY-MM-DD".
+    static bool AddTransaction(long long amount, const std::string& transaction_type,
+                               const std::string& category, const std::string& subcategory,
+                               const std::string& description, const std::string& noted,
+                               const std::string& date, FinanceMutationResult& out_result,
+                               std::string& out_error);
 
-    // Replaces the amount/category/description of the transaction with the given id (its date
-    // is left unchanged). Returns true on success; false and out_error otherwise (e.g. not
-    // found).
-    static bool UpdateTransaction(const std::string& id, int amount, const std::string& category,
-                                   const std::string& description, std::string& out_error);
+    // Partially or fully updates an existing transaction by `id` (supports "<id>#<row>" /
+    // "#<row>"). Pass `amount < 0` or empty strings for fields that should remain unchanged.
+    static bool UpdateTransaction(const std::string& id, long long amount,
+                                  const std::string& transaction_type, const std::string& category,
+                                  const std::string& subcategory, const std::string& description,
+                                  const std::string& noted, const std::string& date,
+                                  FinanceMutationResult& out_result, std::string& out_error);
 
-    // Deletes the transaction with the given id, as previously returned by AddTransaction or
-    // ListTransactions. Returns true on success; false and out_error otherwise (e.g. not found).
+    // Clears cols G-N of the transaction with the given `id` without deleting the sheet row
+    // (preserving pre-filled formulas in O-R and side reports in A-E and T-Z).
     static bool DeleteTransaction(const std::string& id, std::string& out_error);
 
-    // Fetches up to `limit` transactions, most recent first, optionally filtered to `period`
-    // ("today", "yesterday", "week", "month", "YYYY-MM", or "YYYY-MM-DD"); an empty `period`
-    // returns transactions from any time. Returns true and fills out_list on success; false and
-    // out_error otherwise.
-    static bool ListTransactions(const std::string& period, int limit,
-                                  FinanceTransactionList& out_list, std::string& out_error);
+    // Fetches up to `filter.limit` transactions (most recent first) matching optional `period`,
+    // `category`, `subcategory`, `transaction_type`, and `query` filters.
+    static bool ListTransactions(const FinanceListFilter& filter, FinanceTransactionList& out_list,
+                                 std::string& out_error);
 
-
-    // Fetches current month's spending and balance directly from spreadsheet columns F and H.
-    // H2 = income, H3 = remaining (saving), spent = H2 - H3. If `category` is non-empty,
-    // looks up that category's spending from H4 onwards. Returns true on success; false and out_error otherwise.
-    static bool GetMonthlySpending(const std::string& category,
-                                   FinanceMonthlySpending& out_result,
-                                   std::string& out_error);
-
-
+    // Fetches billing-period spending, income, net cash flow, and category/subcategory breakdown.
+    // `period` may be "" / "month" / "current" (default), "last_month" / "previous", or "YYYY-MM".
+    static bool GetMonthlySpending(const std::string& period, const std::string& category,
+                                   const std::string& subcategory,
+                                   FinanceMonthlySpending& out_result, std::string& out_error);
 };
 
 #endif  // FINANCE_SERVICE_H
