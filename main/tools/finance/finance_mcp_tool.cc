@@ -12,35 +12,35 @@
 namespace {
 
 constexpr const char* kTransactionTypeHelp =
-    "`Expenses` (money spent), `Income` (money received), or `Transfers` (moving money between "
-    "own accounts). Amount is always positive; leave empty on add to auto-infer from category.";
+    "`Expenses` (money spent/repaid), `Income` (money received/borrowed/withdrawn), or "
+    "`Transfers` (moving money between own accounts). Amount is always positive; always pass "
+    "explicitly for Finance items (`Loan`, `Investments`, `Fund`), or leave empty to auto-infer.";
 
 constexpr const char* kCategoryNames =
-    "`Income`, `Finance`, `Living`, `Travel`, `Food`, `Education`, `Personal`, `Family`, "
-    "`Social`, `Shopping`, `Other`";
+    "`Income`, `Finance`, `Personal`, `Family`, `Social`, `Travel`, `Living`, `Shopping`, `Other`";
 
 constexpr const char* kSubcategoryGuide =
-    "Exact subcategory from the sheet's Category Guide (category is auto-aligned if matched): "
-    "Income: `Salary` (luong), `Rental Income` (cho thue); "
-    "Finance: `Loan Received` (vay nhan duoc), `Lending` (cho vay), `Fund` (quy), `Investments` "
-    "(chung khoan), `Investment Income` (co tuc/loi nhuan), `Gold` (vang), `Deposit` (tiet kiem), "
-    "`Property` (bat dong san); "
-    "Living: `Rent` (thue nha), `Billing` (dien nuoc/internet/phone), `Home & Living` (noi that/do "
-    "gia dung), `Groceries` (di cho/sieu thi), `Vehicle` (xang/gui xe/grab/metro/ship), "
-    "`Subcription` (Netflix/ChatGPT/iCloud/apps); "
-    "Travel: `Travel Tour` (khach san/ve may bay/du lich), `Hometown` (ve que/lien tinh); "
-    "Food: `Snacks` (cua hang tien loi/an vat), `Dining Out` (nha hang/ca phe/tra/an ngoai), "
-    "`Food Delivery` (dat do an); "
-    "Education: `Education` (khoa hoc/dao tao/workshop); "
-    "Personal: `Medical` (kham benh/thuoc/TPCN), `Personal Insurance` (bao hiem suc khoe), "
-    "`Fitness` (gym/yoga), `JCT` (fandom JCT); "
-    "Family: `Family` (gia dinh), `Sister` (Van van), `Pet` (thu cung); "
+    "Exact subcategory from the sheet's Category Guide (parent category is auto-aligned if "
+    "matched): "
+    "Income: `Salary` (luong chinh), `Rent out` (thu nhap cho thue); "
+    "Finance: `Investments` (dau tu chung khoan), `Investment Income` (co tuc/loi nhuan), `Fund` "
+    "(quy dau tu), `Gold` (vang), `Deposit` (gui tiet kiem), `Assest` (tai san/bat dong san), "
+    "`Loan` (khoan vay/tra vay), `Lending` (cho vay); "
+    "Personal: `Education` (khoa hoc/dao tao/ngoai ngu/workshop), `Personal Insurance` (bao hiem "
+    "suc khoe), `JCT` (chi tieu JCT/fandom), `Health` (kham chua benh/thuoc), `Fitness` "
+    "(gym/yoga); "
+    "Family: `Family` (chi tieu gia dinh), `Sister` (Van van), `Pet` (thu cung); "
     "Social: `Relatives` (ho hang), `Friends` (ban be), `Colleague` (dong nghiep), "
-    "`Donations & Charity` (tu thien); "
-    "Shopping: `Skincare` (cham soc da/clinic), `Comestic, Beauty` (my pham/salon), `Clothing` "
-    "(quan ao/giay dep), `Bags & Accessories` (tui/phu kien), `Electronics` (do dien tu/cong "
-    "nghe), `Decoration` (trang tri/ca canh/cay canh), `Other Shopping`; "
-    "Other: `Cash Adjustment`, `Pending Review`.";
+    "`Donations & Charity` (tu thien/quyen gop); "
+    "Travel: `Travel Tour` (khach san/ve may bay/tour/du lich/visa); "
+    "Living: `Rent & Billing` (thue nha/dien nuoc/internet/phone), `Home & Living` (noi that/do "
+    "gia dung), `Transist` (xang/gui xe/bao duong/grab/taxi/metro/ship/ve que), `Groceries` (di "
+    "cho/sieu thi); "
+    "Shopping: `Food` (dat do an/an ngoai/ca phe/tra sua/cua hang tien loi/an vat), `Skincare` "
+    "(cham soc da/clinic), `Beauty` (quan ao/giay dep/tui xach/phu kien/my pham/lam dep/salon), "
+    "`Electronics` (dien tu/cong nghe), `Decoration` (trang tri/ca canh/cay canh), `Subcription` "
+    "(Netflix/ChatGPT/iCloud/apps), `Other Shopping` (mua sam khac); "
+    "Other: `Cash Adjustment` (dieu chinh tien mat), `Pending Review` (cho kiem tra).";
 
 constexpr const char* kPeriodHelp =
     "`today`, `yesterday`, `day_before_yesterday`, `week` (Mon-Sun), `month` (current 25th->24th "
@@ -222,7 +222,8 @@ void FinanceMcpTool::Initialize() {
             "  `category`: Optional filter (" +
             kCategoryNames +
             ").\n"
-            "  `subcategory`: Optional subcategory filter (e.g. `Dining Out`, `JCT`, `Sister`).\n"
+            "  `subcategory`: Optional subcategory filter (e.g. `Food`, `Transist`, `JCT`, "
+            "`Sister`).\n"
             "  `transaction_type`: Optional `Expenses`, `Income`, or `Transfers`.\n"
             "  `query`: Optional keyword match against description/note (e.g. `shopee`, "
             "`katinat`).\n"
@@ -257,7 +258,8 @@ void FinanceMcpTool::Initialize() {
         "self.finance.get_monthly_spending",
         std::string(
             "Get financial KPIs (income, expenses, net cash flow, all-time totals/averages) and "
-            "category/subcategory breakdown for a 25th->24th billing cycle from the sheet. "
+            "category/subcategory breakdown for a 25th->24th billing cycle from the sheet (12 "
+            "rolling cycles in Category Report, 36 rolling cycles in Category Guide). "
             "Monetary values are pre-formatted into exact Vietnamese unit groups (e.g. '40 triệu "
             "791 nghìn 48 đồng', '1 triệu không trăm lẻ 9 nghìn') — speak every unit group "
             "verbatim without rounding, dropping digits, or rewriting as raw 7+ digit numbers.\n"
@@ -273,7 +275,8 @@ void FinanceMcpTool::Initialize() {
             "  `category`: Optional main category (") +
             kCategoryNames +
             ").\n"
-            "  `subcategory`: Optional subcategory (e.g. `Dining Out`, `Groceries`, `JCT`).",
+            "  `subcategory`: Optional subcategory (e.g. `Food`, `Rent & Billing`, `Groceries`, "
+            "`Loan`, `JCT`).",
         PropertyList({
             Property("period", kPropertyTypeString, std::string("month")),
             Property("category", kPropertyTypeString, std::string("")),

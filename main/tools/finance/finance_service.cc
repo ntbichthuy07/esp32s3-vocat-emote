@@ -234,7 +234,7 @@ bool ResolveDate(const std::string& date, std::string& out_iso_date) {
 // Resolves a calendar-date keyword ("today", "yesterday", "day_before_yesterday", "week") or an
 // explicit "YYYY-MM-DD" into a half-open [out_start, out_end) date range.
 // Billing cycles ("month"/"current", "last_month"/"previous", "YYYY-MM") are resolved on the
-// sheet's Month column (col O) by Apps Script.
+// sheet's Month column (col I) by Apps Script.
 bool ResolvePeriodRange(const std::string& period, std::string& out_start, std::string& out_end,
                         std::string& out_label) {
     std::string effective = ToLowerAscii(period);
